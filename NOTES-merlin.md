@@ -51,3 +51,12 @@ launchd_unsecure_cache=1. Apple's launchd starts the full daemon set; SpringBoar
 and backboardd stay up; backboardd polls IOAcceleratorES (0 found, as upstream),
 then draws the boot Apple logo through AppleCLCD. com.apple.datamigrator runs
 (first-boot data migration). Next: wait for Hello; touch/keys for merlin.
+
+## 2026-12-05 evening: red screen solved, SpringBoard loop, /product
+- Persistent log works on eMMC (0087): pull it by flashing ~/ios-merlin/backup/recovery-lineage.img to recovery,
+  `fastboot reboot recovery`, allow USB debugging, `tools/sweet-log-pull.sh -s SERIAL OUT.txt`; then flash the shim back.
+- Red screen = iOS display-off fade wrote alpha 0; merlin OVL blends alpha and shows its red background. 0088 keeps alpha 0xff.
+- cpus=8 works (merlin-flash.sh CPUS=8), Apple logo in a few minutes.
+- SpringBoard SIGABRT loop: "Failed to load bounding path bitmap ... BoundingPathBitmap-1125x2436-375x812-3.00x"
+  because the ADT had no /product node (research/ipsw-x/d22ap.adt was missing). Fetched DeviceTree.d22ap.im4p
+  from the IPSW, unwrapped the IM4P, `lzfse -decode` -> research/ipsw-x/d22ap.adt (not in git). Testing now.
