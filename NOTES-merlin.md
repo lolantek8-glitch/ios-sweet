@@ -33,3 +33,11 @@ lolantek8-glitch/ios-sweet.
 - RAM 0x40000000 + 4 GB; clean bank 0xc0000000..0x13fff6000 for XNU.
 - eMMC MSDC0 0x11230000, SD MSDC1 0x11240000, keypad 0x10010000, PMIC wrap
   0x1000d000, touch Novatek on SPI0 0x1100a000, UART0 0x11002000 (disabled).
+
+## 2026-12-05: userspace PID 1 runs on merlin
+Kernel CI 47534237312 (0082 + 0083) + ADT with `qcom,kryo470` in the CPU compatible
+list + RAM-disk root `shim/out/sweet-init` (`rd=md0`): bsd_init completes,
+`BSD root: md0`, `*** SWEET userspace: init running as PID 1 ***`, heartbeat.
+Fixes on the way: shim EL2 setup, early console height 2048 (mapped 32 MB block),
+ADT CPU compatible (SweetCPU match; without it StartIOKitMatching never returns).
+Next: eMMC (MSDC0 at 0x11230000) read-only root driver, like sweet_ufs.
