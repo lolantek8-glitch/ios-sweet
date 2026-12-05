@@ -1,0 +1,148 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -267,6 +267,7 @@
+ #define MSDC_INT        0x0c
+ #define MSDC_INTEN      0x10
+ #define MSDC_FIFOCS     0x14
++#define MSDC_TXDATA     0x18
+ #define MSDC_RXDATA     0x1c
+ #define SDC_CMD         0x34
+ #define SDC_ARG         0x38
+@@ -275,6 +276,8 @@
+ #define SDC_BLK_NUM     0x50
+ #define MSDC_CFG_PIO    (1u << 3)
+ #define FIFOCS_RXCNT    0xffu
++#define FIFOCS_TXCNT(v) (((v) >> 16) & 0xffu)
++#define FIFO_SIZE       128u                    /* bytes */
+ #define FIFOCS_CLR      (1u << 31)
+ #define INT_CMDRDY      (1u << 8)
+ #define INT_CMDTMO      (1u << 9)
+@@ -285,6 +288,7 @@
+ #define STS_BUSY        (3u << 0)               /* SDCBUSY | CMDBUSY */
+ #define EMMC_R1         (1u << 7)
+ #define EMMC_SINGLE     (1u << 11)
++#define EMMC_WRITE      (1u << 13)
+ #define EMMC_BLOCK      512u
+ #define EMMC_RCA        1u
+ #define EMMC_TIMEOUT_NS (1ull * NSEC_PER_SEC)
+@@ -374,6 +378,80 @@
+ 	return 0;
+ }
+ 
++/* After a write: CMD13 until the card is back in tran with READY_FOR_DATA. */
++static int
++emmc_wait_programmed(uint64_t deadline)
++{
++	for (;;) {
++		int error = emmc_cmd(13 | EMMC_R1, EMMC_RCA << 16);
++		uint32_t r1 = ufs_rd(SDC_RESP0);
++		if (error) {
++			return error;
++		}
++		if (r1 & 0xfdf90000u) {                 /* R1 error bits */
++			printf("SWEET EMMC: write error, R1 0x%x\n", r1);
++			return EIO;
++		}
++		if (((r1 >> 9) & 0xf) == 4 && (r1 & (1u << 8))) {
++			return 0;
++		}
++		if (mach_absolute_time() > deadline) {
++			printf("SWEET EMMC: card stays busy after write, R1 0x%x\n", r1);
++			return ETIMEDOUT;
++		}
++	}
++}
++
++/*
++ * count 512-byte blocks from the bounce buffer to lba, one CMD24 each.
++ * Callers (ufs_write_blocks) have already checked the range is in the partition.
++ */
++static int
++emmc_write_blocks(uint64_t lba, uint32_t count)
++{
++	const uint32_t *w = (const uint32_t *)(su.dma + DMA_BOUNCE);
++	for (uint32_t b = 0; b < count; b++) {
++		uint64_t deadline;
++		ufs_wr(MSDC_FIFOCS, ufs_rd(MSDC_FIFOCS) | FIFOCS_CLR);
++		nanoseconds_to_absolutetime(EMMC_TIMEOUT_NS, &deadline);
++		deadline += mach_absolute_time();
++		if (emmc_wait(MSDC_FIFOCS, FIFOCS_CLR, 0, deadline)) {
++			return ETIMEDOUT;
++		}
++		ufs_wr(SDC_BLK_NUM, 1);
++		int error = emmc_cmd(24 | EMMC_R1 | EMMC_SINGLE | EMMC_WRITE | (EMMC_BLOCK << 16), (uint32_t)(lba + b));
++		if (error) {
++			return error;
++		}
++		for (uint32_t put = 0; put < EMMC_BLOCK / 4;) {
++			uint32_t i = ufs_rd(MSDC_INT);
++			if (i & (INT_DATTMO | INT_DATCRCERR)) {
++				printf("SWEET EMMC: write lba 0x%llx data error, int 0x%x\n", lba + b, i);
++				ufs_wr(MSDC_INT, i);
++				return EIO;
++			}
++			if (FIFOCS_TXCNT(ufs_rd(MSDC_FIFOCS)) <= FIFO_SIZE - 4) {
++				ufs_wr(MSDC_TXDATA, *w++);
++				put++;
++			} else if (mach_absolute_time() > deadline) {
++				printf("SWEET EMMC: write lba 0x%llx timed out at word %u\n", lba + b, put);
++				return ETIMEDOUT;
++			}
++		}
++		if (emmc_wait(MSDC_INT, INT_XFER_COMPL, INT_XFER_COMPL, deadline)) {
++			printf("SWEET EMMC: write lba 0x%llx: no transfer complete\n", lba + b);
++			return ETIMEDOUT;
++		}
++		ufs_wr(MSDC_INT, ufs_rd(MSDC_INT));
++		nanoseconds_to_absolutetime(EMMC_TIMEOUT_NS, &deadline);
++		error = emmc_wait_programmed(deadline + mach_absolute_time());
++		if (error) {
++			return error;
++		}
++	}
++	return 0;
++}
++
+ static int
+ emmc_take_over_host(void)
+ {
+@@ -413,15 +491,15 @@
+ static int
+ ufs_write_blocks(uint64_t lba, uint32_t count)
+ {
+-	if (su.emmc) {
+-		return EROFS;                   /* eMMC backend is read-only for now */
+-	}
+-	if (!su.writable || !su.nblocks || count == 0 || count > BOUNCE_SIZE / UFS_BLOCK ||
++	if (!su.writable || !su.nblocks || count == 0 || count > BOUNCE_SIZE / su.blk ||
+ 	    lba < su.first_block || lba - su.first_block >= su.nblocks ||
+ 	    count > su.nblocks - (lba - su.first_block) || lba + count - 1 > UINT32_MAX) {
+ 		printf("SWEET UFS: refusing write of %u blocks at 0x%llx\n", count, lba);
+ 		return EPERM;
+ 	}
++	if (su.emmc) {
++		return emmc_write_blocks(lba, count);
++	}
+ 	uint8_t cdb[10] = {
+ 		0x2a, 0,
+ 		(uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
+@@ -435,6 +513,18 @@
+ {
+ 	static const uint8_t cdb[10] = { 0x35 };       /* SYNCHRONIZE CACHE(10), whole LUN */
+ 	if (su.emmc) {
++		/* CMD6 SWITCH: write EXT_CSD[32] FLUSH_CACHE = 1 (R1b), then wait for tran */
++		static bool warned;
++		uint64_t deadline;
++		int error = emmc_cmd(6 | (7u << 7), (3u << 24) | (32u << 16) | (1u << 8));
++		if (!error) {
++			nanoseconds_to_absolutetime(EMMC_TIMEOUT_NS, &deadline);
++			error = emmc_wait_programmed(deadline + mach_absolute_time());
++		}
++		if (error && !warned) {
++			warned = true;
++			printf("SWEET EMMC: cache flush not accepted (%d); cache probably off\n", error);
++		}
+ 		return 0;
+ 	}
+ 	return ufs_scsi(cdb, sizeof(cdb), 0, false);
