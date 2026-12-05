@@ -26,8 +26,10 @@ lolantek8-glitch/ios-sweet.
 - PSCI 1.1, SMCCC 1.1 via smc.
 - GICv3: GICD 0x0c000000 (CTLR 0x12 from LK: ARE_NS + Grp1A), GICR 0x0c040000
   (stride 0x20000). vtimer INTID 27 = 30 IRQs / 300 ms as Group 1 IRQ; SGI 10/10.
-- CPU_ON returns 0 for MPIDR 0x100..0x700 (Aff1 = core). Secondary report was
-  stale-cache DEAD0000 in probe 1; fixed by cache-line alignment (to re-test).
+- SMP VERIFIED (probe 2): CPU_ON ret 0 and all 7 secondaries report MPIDR
+  0x81000100..0x81000700 (MT bit set, Aff1 = core), same layout as sweet. They enter
+  at EL2 too (drop_el2 works). Results written cache-off must sit on cache lines
+  CPU0 has not touched (probe 1 read stale DEAD0000).
 - RAM 0x40000000 + 4 GB; clean bank 0xc0000000..0x13fff6000 for XNU.
 - eMMC MSDC0 0x11230000, SD MSDC1 0x11240000, keypad 0x10010000, PMIC wrap
   0x1000d000, touch Novatek on SPI0 0x1100a000, UART0 0x11002000 (disabled).
