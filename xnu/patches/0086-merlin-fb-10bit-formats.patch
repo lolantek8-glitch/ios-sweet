@@ -1,0 +1,71 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -287,6 +287,38 @@
+ }
+ 
+ static uint32_t sweet_fb_swaps_logged;
++static uint32_t sweet_fb_layer_fmt[8];          /* last format logged per layer */
++static uint32_t sweet_fb_fmt_logged;
++
++#define SWEET_FMT_L10R  0x6c313072u     /* 'l10r' ARGB2101010, 0..1023 */
++#define SWEET_FMT_W30R  0x77333072u     /* 'w30r' RGB 10-bit extended range, 384 = 0.0, 895 = 1.0 */
++
++/* One 10-bit channel to 8 bits. */
++static inline uint32_t
++sweet_fb_10to8(uint32_t v, bool xr)
++{
++	if (!xr) {
++		return v >> 2;
++	}
++	if (v <= 384) {
++		return 0;
++	}
++	v = (v - 384) * 255 / 511;
++	return v > 255 ? 255 : v;
++}
++
++/* A row of 10-bit pixels to the panel's BGRA8888. */
++static void
++sweet_fb_convert_row(uint32_t *dst, const uint32_t *src, int32_t w, bool xr)
++{
++	for (int32_t x = 0; x < w; x++) {
++		uint32_t p = src[x];
++		dst[x] = 0xff000000u |
++		    sweet_fb_10to8((p >> 20) & 0x3ff, xr) << 16 |
++		    sweet_fb_10to8((p >> 10) & 0x3ff, xr) << 8 |
++		    sweet_fb_10to8(p & 0x3ff, xr);
++	}
++}
+ static uint64_t sweet_fb_swap_count;
+ 
+ /* Copy each enabled layer's surface into the panel memory (no scaling). */
+@@ -343,6 +375,12 @@
+ 			    s ? s->pixelFormat : 0, s ? s->bytesPerRow : 0, sx, sy, get32(a, 8),
+ 			    get32(a, 12), dx, dy, w, h);
+ 		}
++		if (s != NULL && layer < 8 && s->pixelFormat != sweet_fb_layer_fmt[layer] && sweet_fb_fmt_logged < 32) {
++			sweet_fb_fmt_logged++;
++			sweet_fb_layer_fmt[layer] = s->pixelFormat;
++			IOLog("SWEET FB: layer %u now surface %u %ux%u fmt 0x%x bpe %u bpr %u\n", layer, id,
++			    s->width, s->height, s->pixelFormat, s->bytesPerElement, s->bytesPerRow);
++		}
+ 		if (s == NULL || s == fSurface) {
+ 			OSSafeReleaseNULL(s);
+ 			continue;
+@@ -390,7 +428,14 @@
+ 		    s->memory == NULL || last > s->memory->getLength()) {
+ 			src = 0;
+ 		}
+-		if (src != 0 && bpe == 4) {
++		bool ten = s->pixelFormat == SWEET_FMT_L10R || s->pixelFormat == SWEET_FMT_W30R;
++		if (src != 0 && bpe == 4 && ten) {
++			for (int32_t y = 0; y < h; y++) {
++				sweet_fb_convert_row((uint32_t *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
++				    (const uint32_t *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
++				    w, s->pixelFormat == SWEET_FMT_W30R);
++			}
++		} else if (src != 0 && bpe == 4) {
+ 			for (int32_t y = 0; y < h; y++) {
+ 				memcpy((void *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
+ 				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
