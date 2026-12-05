@@ -16,8 +16,11 @@
 #define WDT_MODE_KEY		0x22000000U
 #define WDT_SWRST		0x10007014UL
 #define WDT_SWRST_KEY		0x1209U
-#define DISP_OVL0_L0_ADDR	(0x1400b000UL + 0xf40)	/* scanout address of layer 0 */
-#define DISP_OVL0_2L_L0_ADDR	(0x1400c000UL + 0xf40)
+#define DISP_OVL0		0x1400b000UL	/* MT6768 OVL: SRC_CON 0x2c, Ln_PITCH 0x44+0x20n, Ln_ADDR 0xf40+0x20n */
+#define DISP_OVL0_2L		0x1400c000UL
+#define OVL_SRC_CON		0x2c
+#define OVL_PITCH(n)		(0x44 + 0x20 * (n))
+#define OVL_ADDR(n)		(0xf40 + 0x20 * (n))
 
 #define GICD_BASE		0x0c000000UL
 #define GICR_BASE		0x0c040000UL
@@ -379,22 +382,32 @@ static uint32_t to_us(uint64_t ticks)
 	return ticks * 1000000 / rsr("cntfrq_el0");	/* 13 MHz on merlin */
 }
 
-static uint32_t ovl_l0, ovl_2l;
+static uint32_t ovl_src, ovl_2l_src, ovl_layer = 9, ovl_addr, ovl_pitch;
 
-/* Paint all three LK buffers so the probe is visible whichever one scans out. */
+/*
+ * The panel scans out the topmost enabled OVL0 layer (in recovery boots LK
+ * shows layer 3, pitch 4320, not the 4352-pitch layer 0). Paint the whole
+ * LK framebuffer region red word by word (stride-independent), then draw
+ * into whatever that layer points at.
+ */
 static void fb_pick(void)
 {
-	ovl_l0 = rd32(DISP_OVL0_L0_ADDR);
-	ovl_2l = rd32(DISP_OVL0_2L_L0_ADDR);
-	uint32_t l0 = ovl_l0;
-
-	for (int i = 0; i < 3; i++) {
-		con_fb = (volatile uint32_t *)(FB_BASE + (uintptr_t)i * FB_BUF);
-		con_clear(RED);
+	ovl_src = rd32(DISP_OVL0 + OVL_SRC_CON);
+	ovl_2l_src = rd32(DISP_OVL0_2L + OVL_SRC_CON);
+	for (int n = 3; n >= 0; n--)
+		if (ovl_src & (1U << n)) {
+			ovl_layer = n;
+			ovl_addr = rd32(DISP_OVL0 + OVL_ADDR(n));
+			ovl_pitch = rd32(DISP_OVL0 + OVL_PITCH(n)) & 0xffff;
+			break;
+		}
+	for (volatile uint32_t *p = (volatile uint32_t *)FB_BASE; p < (volatile uint32_t *)(FB_BASE + 3 * FB_BUF); p++)
+		*p = RED;
+	if (ovl_addr >= FB_BASE && ovl_addr < FB_BASE + 3 * FB_BUF &&
+	    ovl_pitch >= FB_W * 4 && ovl_pitch <= 2 * FB_STRIDE) {
+		con_fb = (volatile uint32_t *)(uintptr_t)ovl_addr;
+		con_stride = ovl_pitch;
 	}
-	con_fb = (volatile uint32_t *)FB_BASE;
-	if (l0 >= FB_BASE && l0 < FB_BASE + 3 * FB_BUF)
-		con_fb = (volatile uint32_t *)(uintptr_t)l0;
 	con_clear(RED);
 }
 
@@ -430,7 +443,9 @@ void shim_main(uint64_t dtb)
 	con_str("SHIM", "merlin milestone 1: probe");
 	con_hex2("EL", "cur=", rsr("currentel") >> 2, "entry=", el_entry);
 	con_hex2("WDT", "was=", wdt0, "now=", wdt1);
-	con_hex2("OVL", "l0=", ovl_l0, "2l_l0=", ovl_2l);
+	con_hex2("OVL", "src=", ovl_src, "2l_src=", ovl_2l_src);
+	con_hex2("LAYER", "n=", ovl_layer, "pitch=", ovl_pitch);
+	con_hex2("SCAN", "addr=", ovl_addr, "fb=", (uint32_t)(uintptr_t)con_fb);
 	con_hex2("CNTFRQ", "hz=", rsr("cntfrq_el0"), "midr=", rsr("midr_el1"));
 	con_skip();
 	con_hex2("DTB", "at=", dtb, "magic=", dtb ? __builtin_bswap32(rd32(dtb)) : 0);
