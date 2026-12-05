@@ -35,7 +35,7 @@
 _head:
 	b	_start			/* code0 */
 	.long	0			/* code1 */
-	.quad	0			/* text_offset */
+	.quad	0x80000			/* text_offset: MTK LK loads at base + text_offset, jumps to 0x40080000 */
 	.quad	_end			/* image_size (linked at 0) */
 	.quad	0xa			/* flags: LE, 4K pages, place anywhere */
 	.quad	0			/* res2 */
@@ -49,6 +49,28 @@ _head:
 _start:
 	msr	daifset, #0xf
 	mov	x19, x0			/* DTB pointer from LK */
+#ifdef PROBE_RESET
+	/* bisect: do we get control at all? PSCI SYSTEM_RESET touches no memory */
+	mov	x0, #0x0009
+	movk	x0, #0x8400, lsl #16
+	smc	#0
+	/* no PSCI reset? TOPRGU software reset (WDT_SWRST = 0x1209) */
+	mov	x1, #0x7014
+	movk	x1, #0x1000, lsl #16
+	mov	w2, #0x1209
+	str	w2, [x1]
+	dsb	sy
+#endif
+	/* first sign of life: paint LK's 3 framebuffers white (0x7cdb0000 + 3 x 0x9d4000) */
+	mov	x1, #0x0000
+	movk	x1, #0x7cdb, lsl #16
+	mov	x2, #0xc000
+	movk	x2, #0x7eb2, lsl #16
+	mov	x3, #-1
+9:	str	x3, [x1], #8
+	cmp	x1, x2
+	b.lo	9b
+	dsb	sy
 	mrs	x1, currentel
 	lsr	x1, x1, #2
 	adr	x2, el_entry

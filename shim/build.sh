@@ -12,7 +12,7 @@ STOCK_BOOT=${STOCK_BOOT:-$HOME/windos-duo/backup-note9-20261130/boot.img}
 CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -fno-jump-tables -Wall -Wextra"
 mkdir -p out
 for f in start.S shim.c console.c mmu.c fdt.c loader.c; do
-	$CC $CFLAGS -c $f -o out/${f%.*}.o
+	$CC $CFLAGS ${EXTRA_CFLAGS:-} -c $f -o out/${f%.*}.o
 done
 # The image runs wherever ABL puts it with no relocation pass: only the
 # header's image_size (start.o, linked at 0) may be an absolute address.
@@ -27,13 +27,13 @@ truncate -s "$size" out/Image
 # Ramdisk: an xnu payload (tools/mkpayload.py) if given as $1, else an empty
 # newc cpio (ABL dislikes a zero-size ramdisk on some builds) -> diagnostics.
 if [ -n "${1:-}" ]; then
-	cp "$1" out/ramdisk.bin
+	cp "$1" out/ramdisk.bin; RAMDISK=out/ramdisk.bin
 else
 	(cd out && rm -rf rd && mkdir rd && cd rd && find . | cpio -o -H newc --quiet | gzip -9 > ../ramdisk.bin)
 fi
 # MTK LK gunzips the kernel like the stock Image.gz.
 gzip -9 -n -c out/Image > out/Image.gz
-python3 ../tools/merlin-bootimg.py "$STOCK_BOOT" out/Image.gz out/ramdisk.bin out/shim-boot.img
+python3 ../tools/merlin-bootimg.py "$STOCK_BOOT" out/Image.gz "${RAMDISK:-stock}" out/shim-boot.img
 # Host render of the console layout.
 gcc -O1 -Wall -o out/host_test console.c host_test.c && ./out/host_test
 ls -l out/Image out/Image.gz out/shim-boot.img

@@ -2,7 +2,7 @@
 """Repack a merlin boot.img v2: keep the stock header (load addresses, the
 bootopt=64S3 cmdline MTK LK needs, DTB) and swap in our kernel + ramdisk.
 usage: merlin-bootimg.py STOCK_BOOT KERNEL RAMDISK OUT"""
-import struct, sys
+import hashlib, struct, sys
 
 stock, kernel, ramdisk, out = sys.argv[1:5]
 d = open(stock, 'rb').read()
@@ -19,10 +19,14 @@ dtb = d[dtb_off:dtb_off + dtb_size]
 assert dtb[:4] == b'\xd0\x0d\xfe\xed', 'stock dtb not found'
 
 k = open(kernel, 'rb').read()
-r = open(ramdisk, 'rb').read()
+r = d[page + pad(k_size):page + pad(k_size) + r_size] if ramdisk == 'stock' else open(ramdisk, 'rb').read()
 struct.pack_into('<I', hdr, 8, len(k))
 struct.pack_into('<I', hdr, 16, len(r))
-hdr[576:608] = bytes(32)  # id: LK does not check it
+# id = SHA-1 over each part and its size, as AOSP mkbootimg v2 does
+h = hashlib.sha1()
+for part in (k, r, b'', b'', dtb):
+    h.update(part); h.update(struct.pack('<I', len(part)))
+hdr[576:608] = h.digest() + bytes(12)
 blob = bytearray(hdr) + bytes(page - len(hdr))
 for part in (k, r, dtb):
     blob += part + bytes(pad(len(part)) - len(part))
