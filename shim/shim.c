@@ -66,8 +66,13 @@ extern char secondary_entry[];
 
 static const char *stage;
 extern uint64_t el_entry;	/* start.S: CurrentEL>>2 at entry */	/* set at runtime: no absolute pointers in data */
-static volatile uint64_t sec_mpidr[NR_CPUS];
-static volatile uint64_t sec_probe[4];	/* CPU1 redistributor write test */
+/*
+ * Secondaries write these with the MMU (and so the cache) off while CPU0 reads
+ * them cached: give them cache lines CPU0 never touches before the test, or it
+ * reads a stale line (merlin probe 1 showed mpidr=DEAD0000 with ret=0).
+ */
+static volatile uint64_t sec_mpidr[NR_CPUS] __attribute__((aligned(64)));
+static volatile uint64_t sec_probe[8] __attribute__((aligned(64)));	/* [0..3]: CPU1 redistributor write test */
 static volatile uint32_t irq_count, irq_other, irq_last;
 static volatile int irq_src;
 

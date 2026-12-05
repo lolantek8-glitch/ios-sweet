@@ -1,0 +1,33 @@
+# iOS 16 on merlin (Redmi Note 9, MT6769Z) - working notes
+
+Port of ios-sweet to the Redmi Note 9 (`merlin`). Branch `merlin` on the fork
+lolantek8-glitch/ios-sweet.
+
+## Booting our code (IMPORTANT)
+- `fastboot boot` does NOT work on merlin's Xiaomi LK: every image, even stock
+  LineageOS, ends in `bootreason=lk_crash` and a watchdog reboot into the flashed
+  boot partition (so a stock image *looks* like it worked).
+- Instead: `fastboot flash recovery shim/out/shim-boot.img && fastboot reboot recovery`.
+- LineageOS rewrites `recovery` on every normal Android boot ("update recovery"):
+  reflash before each test, or set `persist.vendor.recovery_update=false`.
+- Recovery backup: `~/ios-merlin/backup/recovery-lineage.img` (sha256 ccfbca50...).
+- LK log of the last boot: `adb root; adb shell cat /proc/pl_lk` (check `bootreason=`).
+
+## Hardware facts (probe 2026-12-05, shim commit after 7888c3c)
+- LK -> ATF enters the kernel at **EL2** (bootopt 64N2); the shim drops to EL1.
+- Kernel Image.gz loaded at 0x40080000; header text_offset must be 0x80000.
+- DTB at 0x4bc80000. Boot image v2, page 2048, cmdline `bootopt=64S3,32N2,64N2`.
+- TOPRGU WDT_MODE 0x10007000 = 0x7d after LK (enabled); write 0x22000000|(v&~1).
+- Display: OVL0 0x1400b000, SRC_CON 0x2c = 0x9 (layers 0 and 3). Visible = layer 3,
+  addr 0x7d784000, pitch 4320 (1080 px, no padding). Layer n: ADDR 0xf40+0x20n,
+  PITCH 0x44+0x20n. LK framebuffer region 0x7cdb0000 + 0x2250000.
+- CNTFRQ 13 MHz. MIDR 0x411fd050 (A55). PARange 40-bit, 16K granule supported.
+- MMU (16K, T0SZ 28) works; fill 75 ms -> 12.8 ms (NC), memory loop 34x faster.
+- PSCI 1.1, SMCCC 1.1 via smc.
+- GICv3: GICD 0x0c000000 (CTLR 0x12 from LK: ARE_NS + Grp1A), GICR 0x0c040000
+  (stride 0x20000). vtimer INTID 27 = 30 IRQs / 300 ms as Group 1 IRQ; SGI 10/10.
+- CPU_ON returns 0 for MPIDR 0x100..0x700 (Aff1 = core). Secondary report was
+  stale-cache DEAD0000 in probe 1; fixed by cache-line alignment (to re-test).
+- RAM 0x40000000 + 4 GB; clean bank 0xc0000000..0x13fff6000 for XNU.
+- eMMC MSDC0 0x11230000, SD MSDC1 0x11240000, keypad 0x10010000, PMIC wrap
+  0x1000d000, touch Novatek on SPI0 0x1100a000, UART0 0x11002000 (disabled).
