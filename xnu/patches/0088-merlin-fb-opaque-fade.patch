@@ -1,0 +1,13 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -235,7 +235,8 @@
+ 			for (uint32_t y = 0; y < fb->fHeight; y++) {
+ 				volatile uint32_t *row = (volatile uint32_t *)(fb->fPixels + (uint64_t)y * fb->fRowBytes);
+ 				for (uint32_t x = 0; x < fb->fWidth; x++) {
+-					row[x] = step < 6 ? (row[x] >> 1) & 0x7f7f7f7f : 0;
++					/* Alpha stays 0xff: merlin's OVL blends alpha and shows its red background through. */
++					row[x] = step < 6 ? ((row[x] >> 1) & 0x007f7f7fu) | 0xff000000u : 0xff000000u;
+ 				}
+ 			}
+ 		}
