@@ -142,7 +142,8 @@ def build(seed=None, qemu=False, highmem=False):
         cpu_nodes.append(node(f'cpu{core}', [
             ph(),
             ('device_type', cstr('cpu')),
-            ('compatible', cstr('arm,cortex-a75' if core >= 6 else 'arm,cortex-a55') + cstr('ARM,v8')),
+            # SweetCPU (IOCPU) matches qcom,kryo470: without it the boot CPU never registers and IOKit matching never finishes
+            ('compatible', cstr('qcom,kryo470') + cstr('arm,cortex-a75' if core >= 6 else 'arm,cortex-a55') + cstr('ARM,v8')),
             ('reg', u32(core << 8)),  # actual MPIDR Aff1:Aff0, NOT logical ID
             ('cpu-id', u32(core)),   # descriptive: XNU assigns IDs by DT order
             ('cluster-id', u32(0)),  # descriptive; see ml_parse_cpu_topology
