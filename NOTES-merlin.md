@@ -60,3 +60,9 @@ then draws the boot Apple logo through AppleCLCD. com.apple.datamigrator runs
 - SpringBoard SIGABRT loop: "Failed to load bounding path bitmap ... BoundingPathBitmap-1125x2436-375x812-3.00x"
   because the ADT had no /product node (research/ipsw-x/d22ap.adt was missing). Fetched DeviceTree.d22ap.im4p
   from the IPSW, unwrapped the IM4P, `lzfse -decode` -> research/ipsw-x/d22ap.adt (not in git). Testing now.
+
+## MILESTONE 2026-12-05 ~21:30: iOS 16 LOCK SCREEN ON THE NOTE 9
+Kernel 0088 + ADT with D22AP /product, cpus=8, sweetfb_noconsole=1. User saw the lock screen (black
+background = PosterBoard SIGTRAP loop; layout cropped: 1125x2436 presented, centered 1080x2340 shown).
+Display on/off cycles from iOS idle (no input). No photo yet. Next: merlin keys (PMIC power key,
+volume keys) so the screen can be woken, then touch (Novatek SPI), then scale instead of crop.
