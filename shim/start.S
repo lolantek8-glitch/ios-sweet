@@ -2,6 +2,34 @@
  * sweet boot shim entry: arm64 Linux Image header so Qualcomm ABL treats
  * us like a kernel. ABL enters at EL1, MMU/D-cache off, x0 = DTB pointer.
  */
+/*
+ * merlin: if the MediaTek ATF entered us at EL2, drop to EL1 the way Linux
+ * does: AArch64 EL1, timers and GIC sysregs open to EL1, no traps.
+ */
+.macro drop_el2 target
+	mrs	x1, currentel
+	cmp	x1, #(2 << 2)
+	b.ne	\target
+	mov	x1, #(1 << 31)		/* HCR_EL2.RW: EL1 is AArch64 */
+	msr	hcr_el2, x1
+	mov	x1, #3			/* CNTHCTL_EL2: EL1PCTEN | EL1PCEN */
+	msr	cnthctl_el2, x1
+	msr	cntvoff_el2, xzr
+	mrs	x1, icc_sre_el2
+	orr	x1, x1, #0xf		/* SRE | DFB | DIB | Enable (EL1 may use SRE) */
+	msr	icc_sre_el2, x1
+	isb
+	msr	vttbr_el2, xzr
+	mov	x1, #0x0800		/* SCTLR_EL1 RES1 bits off, MMU off */
+	movk	x1, #0x30d0, lsl #16
+	msr	sctlr_el1, x1
+	mov	x1, #0x3c5		/* EL1h, DAIF masked */
+	msr	spsr_el2, x1
+	adr	x1, \target
+	msr	elr_el2, x1
+	eret
+.endm
+
 	.section .text.head, "ax"
 	.globl _head
 _head:
@@ -20,7 +48,13 @@ _head:
 	.globl _start
 _start:
 	msr	daifset, #0xf
-	mov	x19, x0			/* DTB pointer from ABL */
+	mov	x19, x0			/* DTB pointer from LK */
+	mrs	x1, currentel
+	lsr	x1, x1, #2
+	adr	x2, el_entry
+	str	x1, [x2]
+	drop_el2 1f
+1:
 	msr	spsel, #1
 	adr	x1, _stack_top
 	mov	sp, x1
@@ -39,10 +73,20 @@ _start:
 3:	wfe
 	b	3b
 
+	.data
+	.balign	8
+	.globl el_entry
+el_entry:
+	.quad	0
+	.text
+
 /* PSCI CPU_ON target. x0 = context id = cpu index (1..7). */
 	.globl secondary_entry
 secondary_entry:
 	msr	daifset, #0xf
+	mov	x19, x0
+	drop_el2 5f
+5:	mov	x0, x19
 	msr	spsel, #1
 	adr	x1, _sec_stacks
 	add	x1, x1, x0, lsl #12

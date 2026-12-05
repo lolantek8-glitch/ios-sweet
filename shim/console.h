@@ -1,10 +1,11 @@
 #pragma once
 #include <stdint.h>
 
-#define FB_BASE		0x9c000000UL	/* reserved-memory cont_splash_region */
+#define FB_BASE		0x7cdb0000UL	/* merlin: reserved-memory mblock-15-framebuffer, buffer 0 */
 #define FB_W		1080
-#define FB_H		2400
-#define FB_STRIDE	(FB_W * 4)	/* a8r8g8b8, matches mainline simplefb */
+#define FB_H		2340
+#define FB_STRIDE	(1088 * 4)	/* LK pads lines to 32 px: fb0 virtual 1088x7104 */
+#define FB_BUF		(FB_STRIDE * 2368)	/* 3 buffers of 2368 lines in the region */
 
 #define RED	0xffff0000U
 #define BLUE	0xff0000a0U

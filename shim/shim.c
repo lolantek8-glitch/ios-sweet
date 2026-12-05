@@ -10,15 +10,18 @@
 #include "console.h"
 #include "mmu.h"
 #include "loader.h"
-#include "ufs.h"
 
-#define IMEM_RESTART_REASON	0x146aa65cUL	/* qcom,msm-imem restart_reason@65c */
-#define RESTART_BOOTLOADER	0x77665500U
-#define PSHOLD			0x0c264000UL
+/* merlin (MT6769Z): TOPRGU watchdog, DT gic500@0c000000 */
+#define WDT_MODE		0x10007000UL
+#define WDT_MODE_KEY		0x22000000U
+#define WDT_SWRST		0x10007014UL
+#define WDT_SWRST_KEY		0x1209U
+#define DISP_OVL0_L0_ADDR	(0x1400b000UL + 0xf40)	/* scanout address of layer 0 */
+#define DISP_OVL0_2L_L0_ADDR	(0x1400c000UL + 0xf40)
 
-#define GICD_BASE		0x17a00000UL
-#define GICR_BASE		0x17a60000UL
-#define GICR_SIZE		0x100000UL
+#define GICD_BASE		0x0c000000UL
+#define GICR_BASE		0x0c040000UL
+#define GICR_SIZE		0x200000UL
 #define GICR_PE_SIZE		0x20000UL
 #define GICR_TYPER		0x08
 #define GICR_WAKER		0x14
@@ -30,8 +33,8 @@
 #define GICR_ISPENDR0		(GICR_SGI + 0x200)
 #define GICR_ISACTIVER0		(GICR_SGI + 0x300)
 #define GICR_ICFGR1		(GICR_SGI + 0xc04)
-#define VTIMER_INTID		19	/* DT: <GIC_PPI 3 ...>, not the usual 27 */
-#define PTIMER_INTID		18	/* DT: <GIC_PPI 2 ...> */
+#define VTIMER_INTID		27	/* DT: <GIC_PPI 11 ...>, the standard numbering */
+#define PTIMER_INTID		30	/* DT: <GIC_PPI 14 ...> */
 #define SGI_INTID		1
 
 #define PSCI_VERSION		0x84000000UL
@@ -58,7 +61,8 @@ static inline void wr8(uintptr_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 
 extern char secondary_entry[];
 
-static const char *stage;	/* set at runtime: no absolute pointers in data */
+static const char *stage;
+extern uint64_t el_entry;	/* start.S: CurrentEL>>2 at entry */	/* set at runtime: no absolute pointers in data */
 static volatile uint64_t sec_mpidr[NR_CPUS];
 static volatile uint64_t sec_probe[4];	/* CPU1 redistributor write test */
 static volatile uint32_t irq_count, irq_other, irq_last;
@@ -101,17 +105,22 @@ static void delay_ms(unsigned ms)
 		;
 }
 
+/* Results stay on screen; the user restarts the phone (hold Power ~10 s). */
 static void __attribute__((noreturn)) reset(unsigned after_s)
 {
+	(void)after_s;
 	con_skip();
-	con_str("RESET", after_s > 20 ? "in 40s" : "in 20s");
-	delay_ms(after_s * 1000);
-	wr32(IMEM_RESTART_REASON, RESTART_BOOTLOADER);
-	__asm__ volatile("dsb sy" ::: "memory");
-	smc(PSCI_SYSTEM_RESET, 0, 0, 0);
-	wr32(PSHOLD, 0);
+	con_str("DONE", "hold Power ~10s to restart");
 	for (;;)
 		__asm__ volatile("wfe");
+}
+
+/* LK may leave the TOPRGU watchdog running; nothing kicks it here. */
+static void wdt_off(uint32_t *before, uint32_t *after)
+{
+	*before = rd32(WDT_MODE);
+	wr32(WDT_MODE, WDT_MODE_KEY | (*before & 0xfe));	/* bit0 = enable */
+	*after = rd32(WDT_MODE);
 }
 
 /* ---- exceptions ---- */
@@ -367,30 +376,43 @@ static uint64_t ticks_mem(void)
 
 static uint32_t to_us(uint64_t ticks)
 {
-	return ticks * 10 / 192;	/* 19.2 MHz */
+	return ticks * 1000000 / rsr("cntfrq_el0");	/* 13 MHz on merlin */
+}
+
+static uint32_t ovl_l0, ovl_2l;
+
+/* Paint all three LK buffers so the probe is visible whichever one scans out. */
+static void fb_pick(void)
+{
+	ovl_l0 = rd32(DISP_OVL0_L0_ADDR);
+	ovl_2l = rd32(DISP_OVL0_2L_L0_ADDR);
+	uint32_t l0 = ovl_l0;
+
+	for (int i = 0; i < 3; i++) {
+		con_fb = (volatile uint32_t *)(FB_BASE + (uintptr_t)i * FB_BUF);
+		con_clear(RED);
+	}
+	con_fb = (volatile uint32_t *)FB_BASE;
+	if (l0 >= FB_BASE && l0 < FB_BASE + 3 * FB_BUF)
+		con_fb = (volatile uint32_t *)(uintptr_t)l0;
+	con_clear(RED);
 }
 
 void shim_main(uint64_t dtb)
 {
 	struct mmu_info mi;
 
+	uint32_t wdt0, wdt1;
+
+	wdt_off(&wdt0, &wdt1);
 	/* An xnu payload in the ramdisk means: boot it (MMU stays off). */
 	stage = "loader";
-	con_clear(RED);
-	con_str("SHIM", "sweet milestone 4: xnu loader");
+	fb_pick();
+	con_str("SHIM", "merlin milestone 1: probe");
 	con_skip();
 	const char *why = loader_boot(dtb);
 	con_str("LOADER", why);
 	con_skip();
-
-	/* No payload: probe the internal UFS while the MMU is still off. */
-	stage = "ufs";
-	test_ufs();
-	con_skip();
-	/* Keep the probe results on screen (later tests clear it); reset after 3 min. */
-	con_str("UFS", "probe done, reset in ~3 min");
-	delay_ms(180000);
-	reset(20);
 
 	stage = "fill off";
 	uint64_t fill_off = ticks_fill(RED);
@@ -405,7 +427,11 @@ void shim_main(uint64_t dtb)
 	if (rc)
 		con_clear(RED);
 
-	con_str("SHIM", "sweet milestone 3");
+	con_str("SHIM", "merlin milestone 1: probe");
+	con_hex2("EL", "cur=", rsr("currentel") >> 2, "entry=", el_entry);
+	con_hex2("WDT", "was=", wdt0, "now=", wdt1);
+	con_hex2("OVL", "l0=", ovl_l0, "2l_l0=", ovl_2l);
+	con_hex2("CNTFRQ", "hz=", rsr("cntfrq_el0"), "midr=", rsr("midr_el1"));
 	con_skip();
 	con_hex2("DTB", "at=", dtb, "magic=", dtb ? __builtin_bswap32(rd32(dtb)) : 0);
 	con_hex2("IMAGE", "lo=", mi.img_lo, "hi=", mi.img_hi);
@@ -419,7 +445,7 @@ void shim_main(uint64_t dtb)
 	con_hex("PAR img", mmu_probe((uintptr_t)shim_main));
 	con_hex("PAR fb", mmu_probe(FB_PHYS + 0x1000));
 	con_hex("PAR gic", mmu_probe(GICD_BASE));
-	con_hex("PAR 12G", mmu_probe(0x300000000UL));
+	con_hex("PAR 5G", mmu_probe(0x140000000UL));
 	con_skip();
 	con_hex2("FILL us", "off=", to_us(fill_off), "on=", to_us(fill_on));
 	con_hex2("MEM us", "off=", to_us(mem_off), "on=", to_us(mem_on));
@@ -429,6 +455,8 @@ void shim_main(uint64_t dtb)
 	con_hex2("PSCI", "ver=", smc(PSCI_VERSION, 0, 0, 0), "smccc=", smc(SMCCC_VERSION, 0, 0, 0));
 	con_skip();
 	test_gic();
+	con_skip();
+	test_smp();
 
 	stage = "done";
 	reset(40);
