@@ -36,7 +36,10 @@
 #define STS_CMDBUSY	(1u << 1)
 
 #define RSP_R1		(1u << 7)
+#define RSP_R1B		(7u << 7)
 #define DTYPE_SINGLE	(1u << 11)
+#define DTYPE_MULTI	(2u << 11)
+#define CMD_STOP	(1u << 14)
 #define BLKLEN(n)	((uint32_t)(n) << 16)
 
 #define RCA		1u	/* Linux and MTK LK give the eMMC RCA 1 */
@@ -102,7 +105,80 @@ int emmc_read(uint32_t lba, uint8_t *buf)
 	return (last_int & INT_XFER_COMPL) ? 0 : 4;
 }
 
+static inline uint64_t ticks(void)
+{
+	uint64_t t;
+	__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(t));
+	return t;
+}
+
+/*
+ * CMD18 READ_MULTIPLE_BLOCK of n blocks by PIO, then CMD12 STOP (R1b).
+ * Data is only summed (no buffer): this measures the speed and lets the sum be
+ * compared with the CMD17 path. 0 = ok.
+ */
+static int emmc_read_multi_sum(uint32_t lba, uint32_t n, uint32_t *sum)
+{
+	uint32_t got = 0, want = n * 128, k;
+
+	wr(MSDC_FIFOCS, rd(MSDC_FIFOCS) | FIFOCS_CLR);
+	for (k = 0; (rd(MSDC_FIFOCS) & FIFOCS_CLR) && k < SPINS; k++)
+		;
+	wr(SDC_BLK_NUM, n);
+	if (cmd(18 | RSP_R1 | DTYPE_MULTI | BLKLEN(512), lba))
+		return 1;
+	for (k = 0; got < want && k < SPINS; k++) {
+		uint32_t i = rd(MSDC_INT);
+		if (i & (INT_DATTMO | INT_DATCRCERR)) {
+			last_int = i;
+			return 2;
+		}
+		uint32_t c = (rd(MSDC_FIFOCS) & FIFOCS_RXCNT) / 4;
+		for (; c && got < want; c--, got++)
+			*sum += rd(MSDC_RXDATA);
+		if (c == 0)
+			k = got ? 0 : k;
+	}
+	if (got < want)
+		return 3;
+	for (k = 0; !(rd(MSDC_INT) & INT_XFER_COMPL) && k < SPINS; k++)
+		;
+	last_int = rd(MSDC_INT);
+	wr(MSDC_INT, last_int);
+	if (cmd(12 | RSP_R1B | CMD_STOP, 0))
+		return 5;
+	for (k = 0; (rd(SDC_STS) & (STS_SDCBUSY | STS_CMDBUSY)) && k < SPINS; k++)
+		;
+	return (last_int & INT_XFER_COMPL) ? 0 : 4;
+}
+
 static uint8_t blk[512] __attribute__((aligned(64)));
+
+/* 4 MiB from the start of userdata both ways: speed in KiB/s and the sums. */
+static void emmc_speed(uint32_t lba)
+{
+	const uint32_t n = 8192;	/* 512-byte blocks */
+	uint64_t f = 0;
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+
+	uint32_t s1 = 0, t0 = (uint32_t)ticks(), b;
+	for (b = 0; b < n; b++) {
+		if (emmc_read(lba + b, blk))
+			break;
+		for (int w = 0; w < 128; w++)
+			s1 += ((uint32_t *)blk)[w];
+	}
+	uint64_t d1 = ticks() - t0;
+	con_hex2("CMD17 4M", "blocks=", b, "KiB/s=", (uint32_t)((uint64_t)b / 2 * f / (d1 ? d1 : 1)));
+
+	uint32_t s2 = 0, rc = 0;
+	t0 = (uint32_t)ticks();
+	for (b = 0; b < n && !rc; b += 256)	/* 128 KiB per command */
+		rc = emmc_read_multi_sum(lba + b, 256, &s2);
+	uint64_t d2 = ticks() - t0;
+	con_hex2("CMD18 4M", "rc=", rc, "KiB/s=", (uint32_t)((uint64_t)n / 2 * f / (d2 ? d2 : 1)));
+	con_hex2("SUMS", "cmd17=", s1, "cmd18=", s2);
+}
 
 static uint64_t le64(const uint8_t *p)
 {
@@ -140,6 +216,7 @@ void test_emmc(void)
 		return;
 
 	/* Entries of at least 256 MiB: name, first LBA (512 B), size in MiB. */
+	uint32_t userdata = 0;
 	for (uint32_t s = 0; s < (nent + 3) / 4; s++) {
 		if (emmc_read(elba + s, blk))
 			return;
@@ -155,6 +232,10 @@ void test_emmc(void)
 			}
 			name[16] = 0;
 			con_hex2(name, "lba=", (uint32_t)first, "MiB=", (uint32_t)((last - first + 1) >> 11));
+			if (name[0] == 'u' && name[4] == 'd' && name[7] == 'a' && name[8] == 0)	/* "userdata" */
+				userdata = (uint32_t)first;
 		}
 	}
+	if (userdata)
+		emmc_speed(userdata);
 }
