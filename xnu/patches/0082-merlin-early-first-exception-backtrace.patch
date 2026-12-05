@@ -1,0 +1,101 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -79,6 +79,7 @@
+ 
+ #if KASAN_TBI
+ #include <san/kasan.h>
++#include <arm64/sweet_early.h>
+ #endif /* KASAN_TBI */
+ 
+ #if CONFIG_UBSAN_MINIMAL
+@@ -613,6 +614,17 @@
+ 	uintptr_t saved_expected_fault_addr = 0;
+ #endif /* CONFIG_XNUPOST */
+ 
++#if defined(SWEET)
++	/* merlin bring-up: record the first exception taken before any thread exists */
++	if (__builtin_arm_rsr64("TPIDR_EL1") == 0 && sweet_first_exc[5]++ == 0) {
++		sweet_first_exc[0] = esr;
++		sweet_first_exc[1] = far;
++		sweet_first_exc[2] = get_saved_state_pc(state);
++		sweet_first_exc[3] = get_saved_state_lr(state);
++		sweet_first_exc[4] = get_saved_state_fp(state);
++	}
++#endif
++
+ 	ASSERT_CONTEXT_SANITY(context);
+ 
+ 	task_vtimer_check(thread);
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -109,6 +109,34 @@
+ 	sweet_early_putc('\n');
+ }
+ 
++volatile uint64_t sweet_first_exc[6];
++
++static void
++sweet_early_hex(uint64_t v)
++{
++	static const char digits[] = "0123456789abcdef";
++	for (int shift = 60; shift >= 0; shift -= 4) {
++		sweet_early_putc(digits[(v >> shift) & 15]);
++	}
++}
++
++/* Follow saved fp/lr pairs while they look like kernel stack frames. */
++static void
++sweet_early_backtrace(const char *label, uint64_t fp, unsigned int max)
++{
++	sweet_early_string(label);
++	for (unsigned int i = 0; i < max; i++) {
++		if (fp < 0xfffffe0000000000ULL || (fp & 15)) {
++			break;
++		}
++		const uint64_t *frame = (const uint64_t *)fp;
++		sweet_early_putc(' ');
++		sweet_early_hex(frame[1]);
++		fp = frame[0];
++	}
++	sweet_early_putc('\n');
++}
++
+ void
+ sweet_early_panic(const char *fmt, va_list *args)
+ {
+@@ -122,6 +150,21 @@
+ 	_doprnt(fmt, &copy, sweet_early_putc, 16);
+ 	va_end(copy);
+ 	sweet_early_putc('\n');
++	if (sweet_first_exc[5]) {
++		sweet_early_string("FIRST esr ");
++		sweet_early_hex(sweet_first_exc[0]);
++		sweet_early_string(" far ");
++		sweet_early_hex(sweet_first_exc[1]);
++		sweet_early_string("\n pc ");
++		sweet_early_hex(sweet_first_exc[2]);
++		sweet_early_string(" lr ");
++		sweet_early_hex(sweet_first_exc[3]);
++		sweet_early_string(" n ");
++		sweet_early_hex(sweet_first_exc[5]);
++		sweet_early_putc('\n');
++		sweet_early_backtrace("FIRST BT", sweet_first_exc[4], 12);
++	}
++	sweet_early_backtrace("BT", (uint64_t)__builtin_frame_address(0), 24);
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -10,6 +10,8 @@
+ void sweet_early_mark(unsigned int stage, const char *label);
+ void sweet_early_putc(char c);
+ void sweet_early_panic(const char *fmt, va_list *args);
++/* merlin: first exception taken before any thread exists (sleh.c): esr, far, pc, lr, fp, count */
++extern volatile uint64_t sweet_first_exc[6];
+ void sweet_early_relocate(uint64_t base);
+ void sweet_early_disable(void);
+ #else
