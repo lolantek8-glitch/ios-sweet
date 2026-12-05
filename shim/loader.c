@@ -81,8 +81,12 @@ const char *loader_boot(uintptr_t dtb)
 	uint64_t rd_start, rd_end;
 
 	if (!fdt_chosen_u64(dtb, "linux,initrd-start", &rd_start) ||
-	    !fdt_chosen_u64(dtb, "linux,initrd-end", &rd_end))
-		return "no initrd in /chosen";
+	    !fdt_chosen_u64(dtb, "linux,initrd-end", &rd_end)) {
+		/* merlin: LK loads the ramdisk at the boot.img header's ramdisk_addr */
+		rd_start = 0x47c80000UL;
+		rd_end = 0x4bc80000UL;	/* the DTB follows: 64 MB at most */
+		con_str("INITRD", "not in /chosen, trying 0x47c80000");
+	}
 	con_hex2("INITRD", "lo=", rd_start, "hi=", rd_end);
 
 	const struct payload *p = (const struct payload *)rd_start;
