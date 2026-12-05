@@ -1,0 +1,44 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -492,7 +492,10 @@
+ 
+ #define DEBUG_BSDINIT 0
+ 
+-#if DEBUG_BSDINIT
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* merlin bring-up: no serial port, so the steps go to the screen console */
++#define bsd_init_kprintf(x, ...) printf("bsd_init: " x, ## __VA_ARGS__)
++#elif DEBUG_BSDINIT
+ #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
+ #else
+ #define bsd_init_kprintf(x, ...)
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -225,6 +225,12 @@
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+ 		kprintf("kernel_bootstrap: %s\n", message);
+ 	}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* merlin bring-up: startup_debug=1 shows the steps on the screen */
++	if ((startup_debug & STARTUP_DEBUG_VERBOSE) && startup_phase >= STARTUP_SUB_KPRINTF) {
++		printf("kernel_bootstrap: %s\n", message);
++	}
++#endif
+ 	kernel_debug_string_early(message);
+ }
+ 
+@@ -235,6 +241,12 @@
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+ 		kprintf("kernel_bootstrap_thread: %s\n", message);
+ 	}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* merlin bring-up: startup_debug=1 shows the steps on the screen */
++	if ((startup_debug & STARTUP_DEBUG_VERBOSE) && startup_phase >= STARTUP_SUB_KPRINTF) {
++		printf("kernel_bootstrap_thread: %s\n", message);
++	}
++#endif
+ 	kernel_debug_string_early(message);
+ }
+ 
