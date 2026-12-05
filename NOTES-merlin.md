@@ -41,3 +41,13 @@ list + RAM-disk root `shim/out/sweet-init` (`rd=md0`): bsd_init completes,
 Fixes on the way: shim EL2 setup, early console height 2048 (mapped 32 MB block),
 ADT CPU compatible (SweetCPU match; without it StartIOKitMatching never returns).
 Next: eMMC (MSDC0 at 0x11230000) read-only root driver, like sweet_ufs.
+
+## MILESTONE 2026-12-05 ~17:50: iOS draws the Apple logo on the Note 9
+Image ios16-root-20H392-merlin.img (sha256 332f3f2f...7c98) flashed to userdata
+(last sparse piece rejected by LK, rewritten with tools/sparse-ranges.py), kernel
+run 47539567930 (patches up to 0085, eMMC CMD17 reads + CMD24 writes), boot-args
+rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1
+launchd_unsecure_cache=1. Apple's launchd starts the full daemon set; SpringBoard
+and backboardd stay up; backboardd polls IOAcceleratorES (0 found, as upstream),
+then draws the boot Apple logo through AppleCLCD. com.apple.datamigrator runs
+(first-boot data migration). Next: wait for Hello; touch/keys for merlin.
