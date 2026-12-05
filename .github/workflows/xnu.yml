@@ -55,7 +55,31 @@ jobs:
           # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' dxb/build.sh
           grep -c 'VALID_ARCHS="x86_64 arm64e arm64"' dxb/build.sh
+          # the script never reads git history: shallow clones save ~1 min
+          sed -i '' 's/git clone --branch/git clone --depth 1 --branch/' dxb/build.sh
           ls dxb/patches
+          # cache target for the 1 GB Kernel Debug Kit (restored as the runner user)
+          sudo mkdir -p /Library/Developer/KDKs
+          sudo chown "$USER" /Library/Developer/KDKs
+
+      # KDK + helper tools (mig, ctf*, availability, Libsystem/libplatform
+      # headers, libfirehose_kernel) do not depend on our patches; build.sh
+      # skips each one whose output already exists. Saved only after a
+      # successful run.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /Library/Developer/KDKs
+            dxb/fakeroot
+            dxb/venv
+            !dxb/fakeroot/System/Library/Kernels
+          key: dxb-${{ inputs.runner || 'macos-15' }}-${{ env.DXB_SHA }}-${{ env.MACOS_VERSION }}-v1
+
+      - name: Drop patch-dependent parts of the cache
+        run: |
+          # xnu's exported headers carry our patches: always reinstall them
+          rm -f dxb/fakeroot/.xnu_headers_installed
+          rm -rf dxb/fakeroot/System/Library/Kernels
 
       - name: Deps
         run: |
