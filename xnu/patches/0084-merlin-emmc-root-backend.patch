@@ -1,0 +1,296 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -112,6 +112,8 @@
+ 	int bmajor, cmajor;
+ 	dev_t bdev;
+ 	bool ready;
++	bool emmc;                              /* merlin: MediaTek MSDC eMMC backend */
++	uint32_t blk;                           /* device block: UFS 4096, eMMC 512 */
+ } su;
+ 
+ static LCK_GRP_DECLARE(sweet_ufs_grp, "sweet_ufs");
+@@ -256,10 +258,143 @@
+ 	return 0;
+ }
+ 
++/*
++ * merlin (Redmi Note 9): eMMC on MediaTek MSDC0, left in transfer state by LK.
++ * Polled PIO, one CMD17 per 512-byte block, read-only (verified first in the
++ * shim, shim/emmc.c). Register layout: Linux drivers/mmc/host/mtk-sd.c.
++ */
++#define MSDC_CFG        0x00
++#define MSDC_INT        0x0c
++#define MSDC_INTEN      0x10
++#define MSDC_FIFOCS     0x14
++#define MSDC_RXDATA     0x1c
++#define SDC_CMD         0x34
++#define SDC_ARG         0x38
++#define SDC_STS         0x3c
++#define SDC_RESP0       0x40
++#define SDC_BLK_NUM     0x50
++#define MSDC_CFG_PIO    (1u << 3)
++#define FIFOCS_RXCNT    0xffu
++#define FIFOCS_CLR      (1u << 31)
++#define INT_CMDRDY      (1u << 8)
++#define INT_CMDTMO      (1u << 9)
++#define INT_RSPCRCERR   (1u << 10)
++#define INT_XFER_COMPL  (1u << 12)
++#define INT_DATTMO      (1u << 14)
++#define INT_DATCRCERR   (1u << 15)
++#define STS_BUSY        (3u << 0)               /* SDCBUSY | CMDBUSY */
++#define EMMC_R1         (1u << 7)
++#define EMMC_SINGLE     (1u << 11)
++#define EMMC_BLOCK      512u
++#define EMMC_RCA        1u
++#define EMMC_TIMEOUT_NS (1ull * NSEC_PER_SEC)
++
++static int
++emmc_wait(uint32_t off, uint32_t mask, uint32_t want, uint64_t deadline)
++{
++	while ((ufs_rd(off) & mask) != want) {
++		if (mach_absolute_time() > deadline) {
++			return ETIMEDOUT;
++		}
++	}
++	return 0;
++}
++
++static int
++emmc_cmd(uint32_t raw, uint32_t arg)
++{
++	uint64_t deadline;
++	nanoseconds_to_absolutetime(EMMC_TIMEOUT_NS, &deadline);
++	deadline += mach_absolute_time();
++	if (emmc_wait(SDC_STS, STS_BUSY, 0, deadline)) {
++		printf("SWEET EMMC: controller busy before cmd %u\n", raw & 0x3f);
++		return EBUSY;
++	}
++	ufs_wr(MSDC_INT, ufs_rd(MSDC_INT));     /* write 1 to clear */
++	ufs_wr(SDC_ARG, arg);
++	ufs_wr(SDC_CMD, raw);
++	for (;;) {
++		uint32_t i = ufs_rd(MSDC_INT);
++		if (i & (INT_CMDRDY | INT_CMDTMO | INT_RSPCRCERR)) {
++			ufs_wr(MSDC_INT, i & (INT_CMDRDY | INT_CMDTMO | INT_RSPCRCERR));
++			if (i & (INT_CMDTMO | INT_RSPCRCERR)) {
++				printf("SWEET EMMC: cmd %u arg 0x%x failed, int 0x%x\n", raw & 0x3f, arg, i);
++				return EIO;
++			}
++			return 0;
++		}
++		if (mach_absolute_time() > deadline) {
++			printf("SWEET EMMC: cmd %u arg 0x%x timed out\n", raw & 0x3f, arg);
++			return ETIMEDOUT;
++		}
++	}
++}
++
++/* count 512-byte blocks at lba into the bounce buffer, one CMD17 each. */
++static int
++emmc_read_blocks(uint64_t lba, uint32_t count)
++{
++	if (lba + count > UINT32_MAX || count > BOUNCE_SIZE / EMMC_BLOCK) {
++		return EINVAL;
++	}
++	uint32_t *w = (uint32_t *)(su.dma + DMA_BOUNCE);
++	for (uint32_t b = 0; b < count; b++) {
++		uint64_t deadline;
++		ufs_wr(MSDC_FIFOCS, ufs_rd(MSDC_FIFOCS) | FIFOCS_CLR);
++		nanoseconds_to_absolutetime(EMMC_TIMEOUT_NS, &deadline);
++		deadline += mach_absolute_time();
++		if (emmc_wait(MSDC_FIFOCS, FIFOCS_CLR, 0, deadline)) {
++			return ETIMEDOUT;
++		}
++		ufs_wr(SDC_BLK_NUM, 1);
++		int error = emmc_cmd(17 | EMMC_R1 | EMMC_SINGLE | (EMMC_BLOCK << 16), (uint32_t)(lba + b));
++		if (error) {
++			return error;
++		}
++		for (uint32_t got = 0; got < EMMC_BLOCK / 4;) {
++			uint32_t i = ufs_rd(MSDC_INT);
++			if (i & (INT_DATTMO | INT_DATCRCERR)) {
++				printf("SWEET EMMC: read lba 0x%llx data error, int 0x%x\n", lba + b, i);
++				ufs_wr(MSDC_INT, i);
++				return EIO;
++			}
++			if ((ufs_rd(MSDC_FIFOCS) & FIFOCS_RXCNT) >= 4) {
++				*w++ = ufs_rd(MSDC_RXDATA);
++				got++;
++			} else if (mach_absolute_time() > deadline) {
++				printf("SWEET EMMC: read lba 0x%llx timed out at word %u\n", lba + b, got);
++				return ETIMEDOUT;
++			}
++		}
++		if (emmc_wait(MSDC_INT, INT_XFER_COMPL, INT_XFER_COMPL, deadline)) {
++			return ETIMEDOUT;
++		}
++		ufs_wr(MSDC_INT, ufs_rd(MSDC_INT));
++	}
++	return 0;
++}
++
++static int
++emmc_take_over_host(void)
++{
++	ufs_wr(MSDC_INTEN, 0);                  /* polled: nothing reaches the GIC */
++	ufs_wr(MSDC_CFG, ufs_rd(MSDC_CFG) | MSDC_CFG_PIO);
++	int error = emmc_cmd(13 | EMMC_R1, EMMC_RCA << 16);
++	uint32_t r1 = ufs_rd(SDC_RESP0);
++	if (error || ((r1 >> 9) & 0xf) != 4) {
++		printf("SWEET EMMC: card not in transfer state (error %d, R1 0x%x)\n", error, r1);
++		return error ? error : ENXIO;
++	}
++	return 0;
++}
++
+ /* READ(10) of count device blocks at lba into the bounce buffer. */
+ static int
+ ufs_read_blocks(uint64_t lba, uint32_t count)
+ {
++	if (su.emmc) {
++		return emmc_read_blocks(lba, count);
++	}
+ 	if (lba > UINT32_MAX || count > BOUNCE_SIZE / UFS_BLOCK) {
+ 		return EINVAL;
+ 	}
+@@ -278,6 +413,9 @@
+ static int
+ ufs_write_blocks(uint64_t lba, uint32_t count)
+ {
++	if (su.emmc) {
++		return EROFS;                   /* eMMC backend is read-only for now */
++	}
+ 	if (!su.writable || !su.nblocks || count == 0 || count > BOUNCE_SIZE / UFS_BLOCK ||
+ 	    lba < su.first_block || lba - su.first_block >= su.nblocks ||
+ 	    count > su.nblocks - (lba - su.first_block) || lba + count - 1 > UINT32_MAX) {
+@@ -296,6 +434,9 @@
+ ufs_sync_cache(void)
+ {
+ 	static const uint8_t cdb[10] = { 0x35 };       /* SYNCHRONIZE CACHE(10), whole LUN */
++	if (su.emmc) {
++		return 0;
++	}
+ 	return ufs_scsi(cdb, sizeof(cdb), 0, false);
+ }
+ 
+@@ -320,7 +461,7 @@
+ 		printf("SWEET UFS: unsupported GPT entries %u x %u\n", nent, esz);
+ 		return ENXIO;
+ 	}
+-	error = ufs_read_blocks(entry_lba, (nent * esz + UFS_BLOCK - 1) / UFS_BLOCK);
++	error = ufs_read_blocks(entry_lba, (nent * esz + su.blk - 1) / su.blk);
+ 	if (error) {
+ 		return error;
+ 	}
+@@ -409,7 +550,7 @@
+ 	caddr_t vaddr = NULL;
+ 	uint64_t off = (uint64_t)buf_blkno(bp) * su.secsize;
+ 	uint32_t count = buf_count(bp);
+-	uint64_t part_bytes = su.nblocks * UFS_BLOCK;
++	uint64_t part_bytes = su.nblocks * su.blk;
+ 
+ 	bool rd = buf_flags(bp) & B_READ;
+ 
+@@ -433,10 +574,10 @@
+ 	lck_mtx_lock(&sweet_ufs_lock);
+ 	for (uint32_t done = 0; done < count;) {
+ 		uint64_t pos = off + done;
+-		uint64_t lba = pos / UFS_BLOCK;
+-		uint32_t skip = (uint32_t)(pos % UFS_BLOCK);
++		uint64_t lba = pos / su.blk;
++		uint32_t skip = (uint32_t)(pos % su.blk);
+ 		uint32_t want = MIN(count - done, BOUNCE_SIZE - skip);
+-		uint32_t blocks = (skip + want + UFS_BLOCK - 1) / UFS_BLOCK;
++		uint32_t blocks = (skip + want + su.blk - 1) / su.blk;
+ 		void *bounce = (void *)(su.dma + DMA_BOUNCE);
+ 		if (rd) {
+ 			error = ufs_read_blocks(su.first_block + lba, blocks);
+@@ -445,7 +586,7 @@
+ 			}
+ 		} else {
+ 			/* Partial device blocks at either end: read, merge, write back. */
+-			if (skip || (want % UFS_BLOCK)) {
++			if (skip || (want % su.blk)) {
+ 				error = ufs_read_blocks(su.first_block + lba, blocks);
+ 			}
+ 			if (!error) {
+@@ -484,16 +625,16 @@
+ 		if (is_char) {
+ 			return ENODEV;
+ 		}
+-		if (*f < DEV_BSIZE || *f > UFS_BLOCK || (*f & (*f - 1))) {
++		if (*f < DEV_BSIZE || *f > su.blk || (*f & (*f - 1))) {
+ 			return EINVAL;
+ 		}
+ 		su.secsize = *f;
+ 		return 0;
+ 	case DKIOCGETPHYSICALBLOCKSIZE:
+-		*f = UFS_BLOCK;
++		*f = su.blk;
+ 		return 0;
+ 	case DKIOCGETBLOCKCOUNT:
+-		*o = su.nblocks * UFS_BLOCK / su.secsize;
++		*o = su.nblocks * su.blk / su.secsize;
+ 		return 0;
+ 	case DKIOCISWRITABLE:
+ 		*f = su.writable;
+@@ -538,7 +679,7 @@
+ static int
+ sweet_ufs_psize(__unused dev_t dev)
+ {
+-	return su.ready ? (int)MIN(su.nblocks * UFS_BLOCK / su.secsize, INT_MAX) : -1;
++	return su.ready ? (int)MIN(su.nblocks * su.blk / su.secsize, INT_MAX) : -1;
+ }
+ 
+ static int
+@@ -592,10 +733,16 @@
+ 	char want[64] = "userdata";
+ 	int error;
+ 
+-	if (SecureDTLookupEntry(NULL, "/sweet-ufs", &node) != kSuccess ||
++	su.blk = UFS_BLOCK;
++	if (SecureDTLookupEntry(NULL, "/sweet-emmc", &node) == kSuccess &&
++	    SecureDTGetProperty(node, "reg", (void const **)&reg, &size) == kSuccess &&
++	    size >= 2 * sizeof(uintptr_t)) {
++		su.emmc = true;
++		su.blk = EMMC_BLOCK;
++	} else if (SecureDTLookupEntry(NULL, "/sweet-ufs", &node) != kSuccess ||
+ 	    SecureDTGetProperty(node, "reg", (void const **)&reg, &size) != kSuccess ||
+ 	    size < 2 * sizeof(uintptr_t)) {
+-		printf("SWEET UFS: no /sweet-ufs node in the device tree\n");
++		printf("SWEET UFS: no /sweet-ufs or /sweet-emmc node in the device tree\n");
+ 		return ENXIO;
+ 	}
+ 	PE_parse_boot_argn("ufsroot", want, sizeof(want));
+@@ -622,8 +769,8 @@
+ 	su.secsize = DEV_BSIZE;
+ 
+ 	lck_mtx_lock(&sweet_ufs_lock);
+-	error = ufs_take_over_host();
+-	if (!error) {
++	error = su.emmc ? emmc_take_over_host() : ufs_take_over_host();
++	if (!error && !su.emmc) {
+ 		static const uint8_t tur[6] = { 0x00 };
+ 		/* The first command after the bootloader may report a unit attention. */
+ 		for (int i = 0; i < 3 && (error = ufs_scsi(tur, sizeof(tur), 0, false)); i++) {
+@@ -651,8 +798,8 @@
+ 	/* Only now, with the partition bounds known, can writes be allowed. */
+ 	su.writable = (rw != 0);
+ 	su.ready = true;
+-	printf("SWEET UFS: \"%s\" on LUN %u: first block 0x%llx, %llu MiB, %s, DMA at 0x%llx\n",
+-	    want, su.lun, su.first_block, su.nblocks * UFS_BLOCK >> 20,
++	printf("SWEET %s: \"%s\" on LUN %u: first block 0x%llx, %llu MiB, %s, DMA at 0x%llx\n",
++	    su.emmc ? "EMMC" : "UFS", want, su.lun, su.first_block, su.nblocks * su.blk >> 20,
+ 	    su.writable ? "read-write" : "read-only", su.dma_pa);
+ 	sweet_log_start();
+ 	sweet_sample_start();
+@@ -793,7 +940,7 @@
+ 	thread_t thread;
+ 
+ 	PE_parse_boot_argn("sweetlog", &on, sizeof(on));
+-	if (!on || !su.writable || su.nblocks < 2 * SWEET_LOG_BLOCKS) {
++	if (!on || su.emmc || !su.writable || su.nblocks < 2 * SWEET_LOG_BLOCKS) {
+ 		return;
+ 	}
+ 	PE_parse_boot_argn("ufslogsecs", &sweet_log_secs, sizeof(sweet_log_secs));

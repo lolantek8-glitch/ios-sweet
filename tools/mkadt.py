@@ -35,8 +35,8 @@ GICR, GICR_SIZE = 0x0c040000, 0x100000
 FB, FB_SIZE = 0x7d784000, 0x9a8000
 SWEET_ECID = 0x5357454554000001  # 'SWEET' + 1, synthetic
 FB_W, FB_H, FB_STRIDE = 1080, 2340, 1080 * 4
-# Internal UFS host (ufshc@1d84000 "ufs_mem"); QEMU virt has none
-UFS, UFS_SIZE = 0x01d84000, 0x3000
+# merlin: eMMC on MediaTek MSDC0 (mmc@11230000), left in transfer state by LK
+EMMC, EMMC_SIZE = 0x11230000, 0x1000
 TIMEBASE = 13000000
 VTIMER_INTID = 27
 # QEMU virt (-M virt,gic-version=3 -cpu cortex-a76): GICD/GICR and the generic timer's CNTFRQ
@@ -202,11 +202,11 @@ def build(seed=None, qemu=False, highmem=False):
         ('stride', u32(FB_STRIDE)),
     ])
 
-    # bsd/dev/sweet_ufs.c: the UFS host ABL leaves running (absolute physical reg).
-    ufs = node('sweet-ufs', [
+    # bsd/dev/sweet_ufs.c eMMC backend (patch 0084): absolute physical reg.
+    ufs = node('sweet-emmc', [
         ph(),
-        ('compatible', cstr('qcom,ufshc')),
-        ('reg', u64(UFS, UFS_SIZE)),
+        ('compatible', cstr('mediatek,mt6768-mmc')),
+        ('reg', u64(EMMC, EMMC_SIZE)),
     ])
 
     # pmap_compute_max_asids requires the node even when no overrides are set.
@@ -243,7 +243,7 @@ def build(seed=None, qemu=False, highmem=False):
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, fbcon, buttons, pram] + product)  # merlin: no UFS node (eMMC later)
+    ], [chosen, defaults, cpus, arm_io, fbcon, buttons, pram] + ([] if qemu else [ufs]) + product)
 
 
 if __name__ == '__main__':
