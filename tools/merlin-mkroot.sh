@@ -1,0 +1,24 @@
+#!/bin/bash
+# Build the merlin iOS 16.7.16 (20H392) root image in one go:
+# mkiosroot.sh (HFS+ from the IPSW dmgs) -> fsck -> sweet-root-tweaks.py -> sha256.
+# Needs sudo (loop/apfs-fuse mounts). The dmgs come from tools/ipsw-partial.py.
+#   tools/merlin-mkroot.sh [OUT.img]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+I=${IPSW_DIR:-$HOME/ios-merlin/ipsw}
+OUT=${1:-$HOME/ios-merlin/ios16-root-20H392-merlin.img}
+[ -e "$OUT" ] && { echo "$OUT exists: remove it first" >&2; exit 1; }
+
+bash tools/mkiosroot.sh "$I/087-86698-044.dmg" "$I/087-86593-047.dmg" "$I/087-86715-047.dmg" "$OUT" 16G
+sudo fsck.hfsplus -fy "$OUT" || true	# fresh journaled volumes always report a minor header repair
+m=$(mktemp -d)
+sudo mount -t hfsplus -o loop,force "$OUT" "$m"
+trap 'sudo umount "$m" 2>/dev/null; rmdir "$m"' EXIT
+sudo python3 tools/sweet-root-tweaks.py "$m"
+sync
+sudo umount "$m"
+trap - EXIT
+rmdir "$m"
+sha256sum "$OUT" | tee "$OUT.sha256"
+du -h --apparent-size "$OUT"; du -h "$OUT"
+echo "done: $OUT"
