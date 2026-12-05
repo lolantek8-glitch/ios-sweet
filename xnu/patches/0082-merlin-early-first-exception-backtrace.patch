@@ -1,15 +1,17 @@
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
-@@ -79,6 +79,7 @@
+@@ -76,6 +76,9 @@
+ 
+ 
+ #include <arm64/platform_error_handler.h>
++#include <arm64/sweet_early.h>
++/* sweet_early.c (merlin bring-up: first pre-thread exception) */
++extern volatile uint64_t sweet_first_exc[6];
  
  #if KASAN_TBI
  #include <san/kasan.h>
-+#include <arm64/sweet_early.h>
- #endif /* KASAN_TBI */
- 
- #if CONFIG_UBSAN_MINIMAL
-@@ -613,6 +614,17 @@
+@@ -613,6 +616,17 @@
  	uintptr_t saved_expected_fault_addr = 0;
  #endif /* CONFIG_XNUPOST */
  
