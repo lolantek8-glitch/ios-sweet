@@ -8,6 +8,7 @@
  */
 #include <stdint.h>
 #include "console.h"
+#include "emmc.h"
 #include "mmu.h"
 #include "loader.h"
 
@@ -295,7 +296,7 @@ static void irq_window(const char *label, uintptr_t r, int src)
 	con_hex2(" pre", "tctl=", ist, "last=", irq_last);
 }
 
-static void test_gic(void)
+static void __attribute__((unused)) test_gic(void)
 {
 	stage = "gic sre";
 	uint64_t sre = rsr("icc_sre_el1");
@@ -474,9 +475,9 @@ void shim_main(uint64_t dtb)
 	stage = "psci";
 	con_hex2("PSCI", "ver=", smc(PSCI_VERSION, 0, 0, 0), "smccc=", smc(SMCCC_VERSION, 0, 0, 0));
 	con_skip();
-	test_gic();
-	con_skip();
-	test_smp();
+	/* GIC + SMP verified 2026-12-05 (NOTES-merlin.md): the probe now tests eMMC */
+	stage = "emmc";
+	test_emmc();
 
 	stage = "done";
 	reset(40);
