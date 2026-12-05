@@ -15,6 +15,17 @@
 	mov	x1, #3			/* CNTHCTL_EL2: EL1PCTEN | EL1PCEN */
 	msr	cnthctl_el2, x1
 	msr	cntvoff_el2, xzr
+	/* like Linux el2_setup: no FP/SIMD, sysreg or debug traps to EL2 */
+	mov	x1, #0x33ff		/* CPTR_EL2: RES1 bits, TFP=0, TCPAC=0 */
+	msr	cptr_el2, x1
+	msr	hstr_el2, xzr
+	mrs	x1, pmcr_el0		/* MDCR_EL2.HPMN = all counters to EL1 */
+	ubfx	x1, x1, #11, #5
+	msr	mdcr_el2, x1
+	mrs	x1, midr_el1		/* EL1 reads of MIDR/MPIDR see these */
+	msr	vpidr_el2, x1
+	mrs	x1, mpidr_el1
+	msr	vmpidr_el2, x1
 	mrs	x1, icc_sre_el2
 	orr	x1, x1, #0xf		/* SRE | DFB | DIB | Enable (EL1 may use SRE) */
 	msr	icc_sre_el2, x1
