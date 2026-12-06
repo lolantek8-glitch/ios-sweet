@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include "console.h"
 #include "emmc.h"
+#include "keys.h"
 #include "mmu.h"
 #include "loader.h"
 
@@ -475,9 +476,9 @@ void shim_main(uint64_t dtb)
 	stage = "psci";
 	con_hex2("PSCI", "ver=", smc(PSCI_VERSION, 0, 0, 0), "smccc=", smc(SMCCC_VERSION, 0, 0, 0));
 	con_skip();
-	/* GIC + SMP verified 2026-12-05 (NOTES-merlin.md): the probe now tests eMMC */
-	stage = "emmc";
-	test_emmc();
+	/* GIC + SMP + eMMC verified 2026-12-05 (NOTES-merlin.md): the probe now tests the keys */
+	stage = "keys";
+	test_keys();
 
 	stage = "done";
 	reset(40);

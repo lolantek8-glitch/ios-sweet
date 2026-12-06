@@ -96,3 +96,12 @@ void con_hex2(const char *label, const char *a, uint32_t va, const char *b, uint
 	}
 	row++;
 }
+
+/* Console row get/set: lets a live test redraw the same lines. */
+int con_row(int r)
+{
+	int old = row;
+	if (r >= 0)
+		row = r;
+	return old;
+}
